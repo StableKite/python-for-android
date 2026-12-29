@@ -1,13 +1,18 @@
 import glob
 import sh
 import subprocess
+import os
+import stat
+from hashlib import sha256
+from threading import Lock
 
 from os import environ, utime
-from os.path import dirname, exists, join, isfile
+from os.path import commonpath, dirname, exists, join, isfile, realpath
 import shutil
 
 from packaging.version import Version
 from pythonforandroid.logger import info, shprint, warning
+from pythonforandroid.python_source import CPYTHON_SHA256, CPYTHON_URL, CPYTHON_VERSION
 from pythonforandroid.recipe import Recipe, TargetPythonRecipe
 from pythonforandroid.util import (
     current_directory,
@@ -54,8 +59,9 @@ class Python3Recipe(TargetPythonRecipe):
         :class:`~pythonforandroid.python.GuestPythonRecipe`
     '''
 
-    version = '3.15.0'
-    url = 'https://github.com/python/cpython/archive/refs/tags/v{version}.tar.gz'
+    version = CPYTHON_VERSION
+    url = CPYTHON_URL
+    sha256sum = CPYTHON_SHA256
     name = 'python3'
 
     patches = [
@@ -170,7 +176,26 @@ class Python3Recipe(TargetPythonRecipe):
 
     def __init__(self, *args, **kwargs):
         self._ctx = None
+        self._cp315_patch_lock = Lock()
         super().__init__(*args, **kwargs)
+
+    def __getstate__(self):
+        lock = self._cp315_patch_lock
+        if lock.locked() or getattr(self, "_cp315_verified_batch", None) is not None:
+            raise BuildInterruptingException(
+                'Active CPython 3.15 patch batch cannot be serialized'
+            )
+        state = self.__dict__.copy()
+        state.pop("_cp315_patch_lock", None)
+        return state
+
+    def __setstate__(self, state):
+        if state.get("_cp315_verified_batch") is not None:
+            raise BuildInterruptingException(
+                'Unsafe serialized CPython 3.15 batch state'
+            )
+        self.__dict__.update(state)
+        self._cp315_patch_lock = Lock()
 
     @property
     def _libpython(self):
@@ -195,6 +220,62 @@ class Python3Recipe(TargetPythonRecipe):
         )
 
     def apply_patches(self, arch, build_dir=None):
+        # CPython 3.15 source admission must be exclusive across DIFFERENT
+        # recipe instances AND separate p4a processes using the same tree.
+        # The instance mutex alone cannot protect a shared source directory.
+        version = Version(self.version)
+        if version.major == 3 and version.minor == 15:
+            if not self._cp315_patch_lock.acquire(blocking=False):
+                raise BuildInterruptingException(
+                    'Concurrent CPython 3.15 patch batch refused'
+                )
+            try:
+                # p4a's original is_patched() always reads the canonical root.
+                # Reject an alternative directory before even creating a lock.
+                source_dir = realpath(self.get_build_dir(arch.arch))
+                if (build_dir is not None and realpath(build_dir) != source_dir):
+                    raise BuildInterruptingException(
+                        'CPython 3.15 noncanonical build_dir changes .patched semantics'
+                    )
+                if not os.path.isdir(source_dir):
+                    raise BuildInterruptingException(
+                        'CPython 3.15 source tree missing before patch admission'
+                    )
+                # Lock is intentionally in the build-root PARENT, not in the
+                # authenticated CPython source files, and is NEVER unlinked:
+                # unlinking would permit different processes to lock new inodes.
+                lock_path = join(dirname(source_dir),
+                                 '.' + os.path.basename(source_dir) +
+                                 '.stablekite-cp315t-patches.lock')
+                try:
+                    import fcntl  # p4a CP315t build host must support POSIX flock
+                    flags = os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC
+                    fd = os.open(lock_path, flags, 0o600)
+                except (ImportError, AttributeError, OSError) as exc:
+                    raise BuildInterruptingException(
+                        'CPython 3.15 shared source lock unavailable'
+                    ) from exc
+                try:
+                    if not stat.S_ISREG(os.fstat(fd).st_mode):
+                        raise BuildInterruptingException(
+                            'CPython 3.15 shared source lock is not a regular file'
+                        )
+                    try:
+                        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    except BlockingIOError as exc:
+                        raise BuildInterruptingException(
+                            'Concurrent CPython 3.15 shared source batch refused'
+                        ) from exc
+                    return self._apply_patches_with_original_dispatch(arch, build_dir)
+                finally:
+                    # Closing the descriptor also releases the kernel lock on
+                    # normal return, exception, or terminated build process.
+                    os.close(fd)
+            finally:
+                self._cp315_patch_lock.release()
+        return self._apply_patches_with_original_dispatch(arch, build_dir)
+
+    def _apply_patches_with_original_dispatch(self, arch, build_dir=None):
 
         _p_version = Version(self.version)
         if _p_version.major == 3 and _p_version.minor == 7:
@@ -206,21 +287,215 @@ class Python3Recipe(TargetPythonRecipe):
         if 8 <= _p_version.minor <= 10:
             self.patches.append('patches/py3.8.1.patch')
 
-        if _p_version.minor >= 11:
-            self.patches.append('patches/cpython-311-ctypes-find-library.patch')
+        # Keep older versions on their original patches; v3.15 has different
+        # surrounding source context and must not rely on GNU patch fuzz.
+        if _p_version.major == 3 and _p_version.minor == 15:
+            replacements = {
+                'patches/pyconfig_detection.patch': 'patches/cpython315_pyconfig_detection.patch',
+                'patches/reproducible-buildinfo.diff': 'patches/cpython315_reproducible-buildinfo.diff',
+            }
+            self.patches = [replacements.get(p, p) for p in self.patches]
 
-        if _p_version.minor >= 14:
+        if _p_version.minor >= 11:
+            if _p_version.minor == 15:
+                self.patches.append('patches/cpython315_ctypes-find-library.patch')
+            else:
+                self.patches.append('patches/cpython-311-ctypes-find-library.patch')
+
+        if _p_version.minor == 14:
             self.patches.append('patches/3.14_armv7l_fix.patch')
             self.patches.append('patches/3.14_fix_remote_debug.patch')
 
         if shutil.which('lld') is not None:
             if _p_version.minor == 7:
                 self.patches.append("patches/py3.7.1_fix_cortex_a8.patch")
+            elif _p_version.minor == 15:
+                self.patches.append("patches/cpython315_fix_cortex_a8.patch")
             elif _p_version.minor >= 8:
                 self.patches.append("patches/py3.8.1_fix_cortex_a8.patch")
 
         self.patches = list(dict.fromkeys(self.patches))  # preserve order for reproducibility
+        if _p_version.major == 3 and _p_version.minor == 15:
+            # A standalone apply_patch() must never bypass the full-source
+            # and patch-asset SHA256 checks performed by this batch entry.
+            if getattr(self, '_cp315_verified_batch', None) is not None:
+                raise BuildInterruptingException(
+                    'Reentrant CPython 3.15 patch batch refused'
+                )
+            self._verify_cp315_exact_patch_inputs(arch, build_dir)
+            batch_dir = realpath(
+                build_dir if build_dir is not None else self.get_build_dir(arch.arch)
+            )
+            already_patched = isfile(join(batch_dir, '.patched'))
+            self._cp315_verified_batch = {
+                'arch': arch.arch,
+                'dir': batch_dir,
+                'sequence': tuple(self.patches),
+                'next': 0,
+            }
+            try:
+                # This is the ORIGINAL pinned Recipe.apply_patches dispatcher.
+                # The only admitted call path to our CP315 apply_patch is
+                # through its verified patch batch.
+                super().apply_patches(arch, build_dir)
+                if (not already_patched and
+                        self._cp315_verified_batch['next'] != len(self.patches)):
+                    raise BuildInterruptingException(
+                        'Incomplete CPython 3.15 patch batch; marker unsafe'
+                    )
+            finally:
+                self._cp315_verified_batch = None
+            return
         super().apply_patches(arch, build_dir)
+
+    def _verify_cp315_exact_patch_inputs(self, arch, build_dir=None):
+        """Fail closed on source drift before any 3.15 GNU patch mutates files.
+
+        Guard the four complete CPython v3.15.2 patch targets, including
+        the optional armv7 linker patch target even when lld is absent.
+        A preexisting .patched marker requires exact admitted postimages.
+        This is NOT verification of the entire CPython source Git tree.
+        """
+        if self.version != CPYTHON_VERSION:
+            raise BuildInterruptingException(
+                f'Pinned CPython patch guard requires exactly version {CPYTHON_VERSION}'
+            )
+        expected_patches = [
+            'patches/cpython315_pyconfig_detection.patch',
+            'patches/cpython315_reproducible-buildinfo.diff',
+            'patches/cpython315_ctypes-find-library.patch',
+        ]
+        if 'patches/cpython315_fix_cortex_a8.patch' in self.patches:
+            expected_patches.append('patches/cpython315_fix_cortex_a8.patch')
+        if self.patches != expected_patches:
+            raise BuildInterruptingException(
+                'Unexpected CPython 3.15 patch sequence; source verification aborted'
+            )
+        # Whole-file source digests do not validate the actual patch payload:
+        # pin all four patch assets even if lld is absent on this host.
+        self._verify_cp315_patch_assets()
+
+        before = {
+            'Lib/site.py': '687f54712e5df424dccdb399cd2b73be88507797801db7ee38f17dd79de62666',
+            'Makefile.pre.in': '918d2a0cbc564ed4e3f72a3bf7b1afa41c570b2a328fc0095f14fe9573433ea9',
+            'Lib/ctypes/util.py': '7b7ff6764958eb2657abfd3befd1eb2a9d7ad9feacc25d96d2c2e2767f9528ab',
+            'configure': '39f2b57e573ab4e759ad4ccd87bf2e1287c29c8af1385684dec915cbd9530591',
+        }
+        after = {
+            'Lib/site.py': '5b9989c059fdb6d2780d0dc107d0112bb4a5669d8ee69c55a4cdb184dc9f2a6e',
+            'Makefile.pre.in': '299b01eff7507d660ff08e45bc05368755f67f9da966f743f02364b945b6156a',
+            'Lib/ctypes/util.py': '78c51ddf3cd00818746df74512294c9d2f9d91f27b1180b42085d7a8ddd23665',
+            'configure': '27e1d7b992f55d632dc2be3aa181f5faad1249bd78772d0ca0b332f1a27d6a01',
+        }
+        source_dir = build_dir if build_dir is not None else self.get_build_dir(arch.arch)
+        root = realpath(source_dir)
+        # P4A's Recipe.is_patched(arch) checks get_build_dir(arch.arch),
+        # even if Recipe.apply_patches receives an explicit build_dir.
+        # Reject that ambiguous marker/destination combination for CP315t.
+        if root != realpath(self.get_build_dir(arch.arch)):
+            raise BuildInterruptingException(
+                'CPython 3.15 noncanonical build_dir changes .patched semantics'
+            )
+        patched = isfile(join(root, '.patched'))
+        expected = dict(after) if patched else dict(before)
+        if 'patches/cpython315_fix_cortex_a8.patch' not in expected_patches:
+            expected['configure'] = before['configure']
+
+        for relpath, digest in expected.items():
+            target = realpath(join(root, relpath))
+            if commonpath((root, target)) != root:
+                raise BuildInterruptingException(
+                    f'Unsafe CPython 3.15 target outside build tree: {relpath}'
+                )
+            try:
+                with open(target, 'rb') as source_file:
+                    actual = sha256(source_file.read()).hexdigest()
+            except OSError as exc:
+                raise BuildInterruptingException(
+                    f'Missing/unreadable pinned CPython 3.15 source: {relpath}: {exc}'
+                ) from exc
+            if actual != digest:
+                raise BuildInterruptingException(
+                    f'CPython 3.15 source SHA256 mismatch ({relpath}); '
+                    f'expected {digest}, got {actual}; no patches applied'
+                )
+
+    def _verify_cp315_patch_assets(self, selected=None):
+        """Check exact GNU patch bytes before use, not just patch filenames."""
+        permitted = {
+            'patches/cpython315_pyconfig_detection.patch': '540a9f22e2a99a7d3680c70c05aaf96b197836e9bfc849e56791d089a92c3124',
+            'patches/cpython315_reproducible-buildinfo.diff': '02d71456766f8d7b9e4b586c48f17904d7705db4f53066d9eea78ffb030f9035',
+            'patches/cpython315_ctypes-find-library.patch': '8ca65011bf727f3d7e47929ae8f86451c90b5b7cce52036e1052a871088fd496',
+            'patches/cpython315_fix_cortex_a8.patch': '1aa87e99d6debbc4e377aedad9cd75f3f6da57b04f382f65094fc256544b2ff9',
+        }
+        if selected is not None and selected not in permitted:
+            raise BuildInterruptingException(
+                f'Unexpected CPython 3.15 patch asset: {selected}'
+            )
+        recipe_root = realpath(self.get_recipe_dir())
+        for relpath, expected in permitted.items():
+            if selected is not None and relpath != selected:
+                continue
+            absolute_path = realpath(join(recipe_root, relpath))
+            if commonpath((recipe_root, absolute_path)) != recipe_root:
+                raise BuildInterruptingException(
+                    f'Unsafe CPython 3.15 patch asset outside recipe dir: {relpath}'
+                )
+            try:
+                with open(absolute_path, 'rb') as patch_file:
+                    actual = sha256(patch_file.read()).hexdigest()
+            except OSError as exc:
+                raise BuildInterruptingException(
+                    f'Missing/unreadable CPython 3.15 patch asset: {relpath}: {exc}'
+                ) from exc
+            if actual != expected:
+                raise BuildInterruptingException(
+                    f'CPython 3.15 patch SHA256 mismatch ({relpath}); '
+                    f'expected {expected}, got {actual}; no GNU patch applied'
+                )
+
+    def apply_patch(self, filename, arch, build_dir=None):
+        # GNU patch -t alone can silently reverse an already applied patch.
+        # The exact 3.15 target patch series must fail closed on both changed
+        # source context and accidental reapplication.
+        _p_version = Version(self.version)
+        if _p_version.major == 3 and _p_version.minor == 15:
+            allowed = {
+                'patches/cpython315_pyconfig_detection.patch',
+                'patches/cpython315_reproducible-buildinfo.diff',
+                'patches/cpython315_ctypes-find-library.patch',
+                'patches/cpython315_fix_cortex_a8.patch',
+            }
+            if filename not in allowed:
+                raise BuildInterruptingException(
+                    f'Unexpected CPython 3.15 source patch: {filename}'
+                )
+            # Even with a pinned patch filename, calling this method alone
+            # used to omit the complete preimage SHA256 check. Fail closed
+            # unless the original base Recipe dispatcher entered it through
+            # the verified, ordered apply_patches() batch above.
+            batch = getattr(self, '_cp315_verified_batch', None)
+            if batch is None:
+                raise BuildInterruptingException(
+                    'CPython 3.15 patch requires verified apply_patches batch'
+                )
+            source_dir = build_dir if build_dir is not None else self.get_build_dir(arch)
+            if (arch != batch['arch'] or realpath(source_dir) != batch['dir'] or
+                    batch['next'] >= len(batch['sequence']) or
+                    filename != batch['sequence'][batch['next']]):
+                raise BuildInterruptingException(
+                    'CPython 3.15 patch order, architecture or source dir drift'
+                )
+            # Recheck the actual patch-asset bytes immediately before GNU.
+            self._verify_cp315_patch_assets(filename)
+            info(f'Applying strict CPython 3.15 source patch {filename}')
+            shprint(
+                sh.patch, '-t', '--forward', '-F0', '-d', source_dir,
+                '-p1', '-i', join(self.get_recipe_dir(), filename), _tail=10,
+            )
+            batch['next'] += 1
+            return
+        super().apply_patch(filename, arch, build_dir=build_dir)
 
     def include_root(self, arch_name):
         return join(

@@ -7,6 +7,7 @@ from os.path import join
 
 from packaging.version import Version
 from pythonforandroid.logger import shprint
+from pythonforandroid.python_source import CPYTHON_SHA256, CPYTHON_URL, CPYTHON_VERSION
 from pythonforandroid.recipe import Recipe
 from pythonforandroid.util import (
     BuildInterruptingException,
@@ -32,11 +33,9 @@ class HostPython3Recipe(Recipe):
         :class:`~pythonforandroid.python.HostPythonRecipe`
     """
 
-    version = "3.15.0"
-
-    url = "https://github.com/python/cpython/archive/refs/tags/v{version}.tar.gz"
-    """The default url to download our host python recipe. This url will
-    change depending on the python version set in attribute :attr:`version`."""
+    version = CPYTHON_VERSION
+    url = CPYTHON_URL
+    sha256sum = CPYTHON_SHA256
 
     build_subdir = "native-build"
     """Specify the sub build directory for the hostpython3 recipe. Defaults

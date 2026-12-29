@@ -1,0 +1,11 @@
+--- a/configure
++++ b/configure
+@@ -7427,7 +7427,7 @@
+ printf "%s\n" "$_arm_arch" >&6; }
+   if test "$_arm_arch" = 7; then
+     BASECFLAGS="${BASECFLAGS} -mfloat-abi=softfp -mfpu=vfpv3-d16"
+-    LDFLAGS="${LDFLAGS} -march=armv7-a -Wl,--fix-cortex-a8"
++    LDFLAGS="${LDFLAGS} -march=armv7-a"
+   fi
+ else
+   { printf "%s\n" "$as_me:${as_lineno-$LINENO}: result: not Android" >&5
