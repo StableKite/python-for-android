@@ -1277,6 +1277,9 @@ class PyProjectRecipe(PythonRecipe):
             "--only-binary=:all:",
             "--no-deps",
         ]
+        if python_recipe.link_version.endswith('t'):
+            abi = 'cp' + python_recipe.link_version.replace('.', '')
+            opts.extend(['--implementation', 'cp', '--abi', abi])
         # add platform tags
         tags = PyProjectRecipe.get_wheel_platform_tags(arch.arch, self.ctx)
         for tag in tags:
@@ -1325,6 +1328,14 @@ class PyProjectRecipe(PythonRecipe):
         env["DIST_EXTRA_CONFIG"] = build_opts
         python_recipe = Recipe.get_recipe("python3", self.ctx)
         env["INCLUDEPY"] = python_recipe.include_root(arch.arch)
+        if python_recipe.link_version.endswith("t"):
+            stdlib = join(python_recipe.get_python_root(arch), "lib", f"python{python_recipe.link_version}")
+            sysconfigs = glob.glob(join(stdlib, "_sysconfigdata_*.py"))
+            if len(sysconfigs) != 1:
+                raise RuntimeError(f"Expected one target sysconfig module in {stdlib}, found {len(sysconfigs)}")
+            env["_PYTHON_SYSCONFIGDATA_NAME"] = basename(sysconfigs[0])[:-3]
+            env["_PYTHON_SYSCONFIGDATA_PATH"] = stdlib
+            env["_PYTHON_HOST_PLATFORM"] = "android-" + arch.command_prefix.split("-", 1)[0]
         return env
 
     @staticmethod
@@ -1565,12 +1576,12 @@ class MesonRecipe(PyProjectRecipe):
             data_chunk = "[{}]".format(key)
             for subkey in build_options[key].keys():
                 value = build_options[key][subkey]
-                if isinstance(value, int):
+                if isinstance(value, bool):
+                    value = "true" if value else "false"
+                elif isinstance(value, int):
                     value = str(value)
                 elif isinstance(value, str):
                     value = "'{}'".format(value)
-                elif isinstance(value, bool):
-                    value = "true" if value else "false"
                 elif isinstance(value, list):
                     value = "['" + "', '".join(value) + "']"
                 data_chunk += "\n" + subkey + " = " + value
@@ -1595,7 +1606,7 @@ class MesonRecipe(PyProjectRecipe):
         return self.get_recipe_env_command("ninja", env)
 
     def build_arch(self, arch):
-        cross_file = join("/tmp", "android.meson.cross")
+        cross_file = join(self.get_build_dir(arch.arch), "android.meson.cross")
         info("Writing cross file at: {}".format(cross_file))
         # write cross config file
         with open(cross_file, "w") as file:
