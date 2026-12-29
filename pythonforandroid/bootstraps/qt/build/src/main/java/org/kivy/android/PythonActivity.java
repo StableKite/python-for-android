@@ -213,6 +213,7 @@ public class PythonActivity extends QtActivity {
 
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent intent) {
+        super.onActivityResult(requestCode, resultCode, intent);
         if (this.activityResultListeners == null) return;
         this.onResume();
         synchronized (this.activityResultListeners) {
