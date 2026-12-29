@@ -384,7 +384,7 @@ class Python3Recipe(TargetPythonRecipe):
         after = {
             'Lib/site.py': '5b9989c059fdb6d2780d0dc107d0112bb4a5669d8ee69c55a4cdb184dc9f2a6e',
             'Makefile.pre.in': '299b01eff7507d660ff08e45bc05368755f67f9da966f743f02364b945b6156a',
-            'Lib/ctypes/util.py': '78c51ddf3cd00818746df74512294c9d2f9d91f27b1180b42085d7a8ddd23665',
+            'Lib/ctypes/util.py': '1b3db4bbdb4235706f5dea2e972434e3851d8120c8ecdb17cc66950eadd99b4a',
             'configure': '27e1d7b992f55d632dc2be3aa181f5faad1249bd78772d0ca0b332f1a27d6a01',
         }
         source_dir = build_dir if build_dir is not None else self.get_build_dir(arch.arch)
@@ -425,7 +425,7 @@ class Python3Recipe(TargetPythonRecipe):
         permitted = {
             'patches/cpython315_pyconfig_detection.patch': '540a9f22e2a99a7d3680c70c05aaf96b197836e9bfc849e56791d089a92c3124',
             'patches/cpython315_reproducible-buildinfo.diff': '02d71456766f8d7b9e4b586c48f17904d7705db4f53066d9eea78ffb030f9035',
-            'patches/cpython315_ctypes-find-library.patch': '8ca65011bf727f3d7e47929ae8f86451c90b5b7cce52036e1052a871088fd496',
+            'patches/cpython315_ctypes-find-library.patch': '964b66ca7588aa06f0aef188f625693d3facbf9208b87375bb3afdb5cc03452e',
             'patches/cpython315_fix_cortex_a8.patch': '1aa87e99d6debbc4e377aedad9cd75f3f6da57b04f382f65094fc256544b2ff9',
         }
         if selected is not None and selected not in permitted:

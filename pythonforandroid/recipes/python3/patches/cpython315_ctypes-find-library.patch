@@ -1,17 +1,28 @@
 --- a/Lib/ctypes/util.py
 +++ b/Lib/ctypes/util.py
-@@ -5,7 +5,15 @@
+@@ -5,7 +5,26 @@
  lazy import subprocess
  
  # find_library(name) returns the pathname of a library, or None.
 -if os.name == "nt":
-+
-+# This patch overrides the find_library to look in the right places on
-+# Android
-+if True:
-+    from android._ctypes_library_finder import find_library as _find_lib
++if sys.platform == "android":
 +    def find_library(name):
-+        return _find_lib(name)
++        if not name or os.path.basename(name) != name or "\x00" in name:
++            return None
++        filename = f"lib{name}.so"
++        directories = (os.environ.get("P4A_NATIVE_LIBRARY_DIR", ""),
++                       *os.environ.get("LD_LIBRARY_PATH", "").split(os.pathsep))
++        for directory in directories:
++            if os.path.isabs(directory):
++                candidate = os.path.join(directory, filename)
++                if os.path.isfile(candidate):
++                    return candidate
++        # Return a soname for system libraries so the Android linker resolves
++        # it in the current ABI and linker namespace, including native bridges.
++        system_dir = "/system/lib64" if sys.maxsize > 2**32 else "/system/lib"
++        if os.path.isfile(os.path.join(system_dir, filename)):
++            return filename
++        return None
 +
 +elif os.name == "nt":
  
