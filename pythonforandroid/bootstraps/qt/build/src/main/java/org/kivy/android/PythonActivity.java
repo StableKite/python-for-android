@@ -54,6 +54,20 @@ public class PythonActivity extends QtActivity {
             Log.e("Qt bootstrap", "Unable set environment variable:" + key + "=" + value);
             e.printStackTrace();
         }
+        // The JVM and a translated Android library can have separate libc environments.
+        nativeSetenv(key, value);
+    }
+
+    private static native void nativeSetenv(String name, String value);
+
+    private void loadNativeBootstrap() {
+        File libraryDirectory = new File(getApplicationInfo().nativeLibraryDir);
+        File[] bootstrapLibraries = libraryDirectory.listFiles((directory, name) ->
+                name.equals("libmain.so") || (name.startsWith("libmain_") && name.endsWith(".so")));
+        if (bootstrapLibraries == null || bootstrapLibraries.length != 1) {
+            throw new IllegalStateException("Expected one native Python bootstrap in " + libraryDirectory);
+        }
+        System.load(bootstrapLibraries[0].getAbsolutePath());
     }
 
     @Override
@@ -76,6 +90,7 @@ public class PythonActivity extends QtActivity {
         String mFilesDirectory = mActivity.getFilesDir().getAbsolutePath();
         String entry_point = getEntryPoint(app_root_dir);
 
+        loadNativeBootstrap();
         Log.v(TAG, "Setting env vars for start.c and Python to use");
         setEnvironmentVariable("ANDROID_ENTRYPOINT", entry_point);
         setEnvironmentVariable("ANDROID_ARGUMENT", app_root_dir);

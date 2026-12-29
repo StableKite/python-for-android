@@ -210,6 +210,10 @@ int main(int argc, char *argv[]) {
   // Set a couple of built-in environment vars:
   setenv("P4A_BOOTSTRAP", bootstrap_name, 1);  // env var to identify p4a to applications
   env_argument = getenv("ANDROID_ARGUMENT");
+  if (env_argument == NULL || env_argument[0] == '\0') {
+    LOGP("ANDROID_ARGUMENT was not supplied by the bootstrap");
+    return 1;
+  }
   setenv("ANDROID_APP_PATH", env_argument, 1);
   env_entrypoint = getenv("ANDROID_ENTRYPOINT");
   env_logname = getenv("PYTHON_NAME");
@@ -532,15 +536,10 @@ JNIEXPORT void JNICALL Java_org_kivy_android_PythonService_nativeStart(
   main(1, argv);
 }
 
-#if defined(BOOTSTRAP_NAME_WEBVIEW) || defined(BOOTSTRAP_NAME_SERVICEONLY)
-// Webview and service_only uses some more functions:
-
-void Java_org_kivy_android_PythonActivity_nativeSetenv(
+#if defined(BOOTSTRAP_NAME_WEBVIEW) || defined(BOOTSTRAP_NAME_SERVICEONLY) || defined(BOOTSTRAP_NAME_QT)
+JNIEXPORT void JNICALL Java_org_kivy_android_PythonActivity_nativeSetenv(
                                     JNIEnv* env, jclass cls,
                                     jstring name, jstring value)
-//JNIEXPORT void JNICALL SDL_JAVA_INTERFACE(nativeSetenv)(
-//                                    JNIEnv* env, jclass cls,
-//                                    jstring name, jstring value)
 {
     const char *utfname = (*env)->GetStringUTFChars(env, name, NULL);
     const char *utfvalue = (*env)->GetStringUTFChars(env, value, NULL);
@@ -551,7 +550,9 @@ void Java_org_kivy_android_PythonActivity_nativeSetenv(
     (*env)->ReleaseStringUTFChars(env, value, utfvalue);
 }
 
+#endif
 
+#if defined(BOOTSTRAP_NAME_WEBVIEW) || defined(BOOTSTRAP_NAME_SERVICEONLY)
 void Java_org_kivy_android_PythonActivity_nativeInit(JNIEnv* env, jclass cls, jobject obj)
 {
   /* This nativeInit follows SDL2 */
