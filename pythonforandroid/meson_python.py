@@ -12,25 +12,39 @@ class C:
     PYTHON_MINOR_VERSION = globals().get("PYTHON_MINOR_VERSION", sys.version_info.minor)
     PLATFORM_TAG = globals().get("PLATFORM_TAG", sys.platform)
     PYTHON_SUFFIX = globals().get("PYTHON_SUFFIX", "")
+    PYTHON_ABI_FLAGS = globals().get("PYTHON_ABI_FLAGS", "")
 
 
 def handle_python_info():
 
     prefix = C.TARGET_PYTHON_PREFIX
 
-    sysconfig_file = glob(join(prefix, f"lib/python{C.PYTHON_MAJOR_VERSION}.{C.PYTHON_MINOR_VERSION}/_sysconfigdata*.py"))[0]
+    version = f"{C.PYTHON_MAJOR_VERSION}.{C.PYTHON_MINOR_VERSION}"
+    ver_python = f"python{version}{C.PYTHON_ABI_FLAGS}"
+    stdlib = join(prefix, "lib", ver_python)
+    matches = glob(join(stdlib, "_sysconfigdata*.py"))
+    if len(matches) != 1:
+        raise RuntimeError(f"Expected one target sysconfig module in {stdlib}, found {len(matches)}")
+    sysconfig_file = matches[0]
 
     spec = importlib.util.spec_from_file_location("_android_cfg", sysconfig_file)
     cfg = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(cfg)
 
-    ver_python = f"python{C.PYTHON_MAJOR_VERSION}.{C.PYTHON_MINOR_VERSION}"
+    variables = cfg.build_time_vars
+    free_threaded = bool(variables.get("Py_GIL_DISABLED"))
+    if free_threaded != ("t" in C.PYTHON_ABI_FLAGS):
+        raise RuntimeError(f"Target sysconfig ABI does not match {ver_python}")
+    suffix = variables.get("EXT_SUFFIX") or C.PYTHON_SUFFIX
+    expected_suffix_prefix = f".cpython-{C.PYTHON_MAJOR_VERSION}{C.PYTHON_MINOR_VERSION}t-"
+    if free_threaded and not suffix.startswith(expected_suffix_prefix):
+        raise RuntimeError(f"Unexpected free-threaded extension suffix: {suffix}")
 
-    site_path = join(prefix, f"lib/{ver_python}/site-packages")
+    site_path = join(stdlib, "site-packages")
 
     android_paths = {
-        "stdlib": join(prefix, "lib"),
-        "platstdlib": join(prefix, "lib"),
+        "stdlib": stdlib,
+        "platstdlib": stdlib,
         "purelib": site_path,
         "platlib": site_path,
         "include": join(prefix, f"include/{ver_python}/"),
@@ -42,18 +56,18 @@ def handle_python_info():
     print(
         json.dumps(
             {
-                "variables": cfg.build_time_vars,
+                "variables": variables,
                 "paths": android_paths,
                 "sysconfig_paths": android_paths,
                 "install_paths": android_paths,
-                "version": f"{C.PYTHON_MAJOR_VERSION}.{C.PYTHON_MINOR_VERSION}",
+                "version": version,
                 "platform": C.PLATFORM_TAG,
                 "is_pypy": False,
                 "is_venv": False,
                 "link_libpython": True,
-                "suffix": C.PYTHON_SUFFIX,
+                "suffix": suffix,
                 "limited_api_suffix": ".abi3.so",
-                "is_freethreaded": False,
+                "is_freethreaded": free_threaded,
             }
         )
     )

@@ -1470,8 +1470,10 @@ class MesonRecipe(PyProjectRecipe):
         file_data += f"\nTARGET_PYTHON_PREFIX='{target_prefix}'"
         file_data += f"\nPYTHON_MAJOR_VERSION='{_p_version.major}'"
         file_data += f"\nPYTHON_MINOR_VERSION='{_p_version.minor}'"
+        abi_flags = python_recipe.link_version.removeprefix(f"{_p_version.major}.{_p_version.minor}")
+        file_data += f"\nPYTHON_ABI_FLAGS='{abi_flags}'"
         file_data += f"\nPLATFORM_TAG='{self.get_wheel_platform_tags(arch.arch, self.ctx)[0]}'"
-        file_data += f"\nPYTHON_SUFFIX='.cpython-{_p_version.major}{_p_version.minor}-{_arch}-linux-android.so'"
+        file_data += f"\nPYTHON_SUFFIX='.cpython-{_p_version.major}{_p_version.minor}{abi_flags}-{_arch}-linux-android.so'"
 
         with open(python_file, "r") as f:
             file_data += "\n" + f.read()
