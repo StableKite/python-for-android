@@ -96,7 +96,7 @@ public class PythonActivity extends QtActivity {
         setEnvironmentVariable("ANDROID_ARGUMENT", app_root_dir);
         setEnvironmentVariable("ANDROID_APP_PATH", app_root_dir);
         setEnvironmentVariable("ANDROID_PRIVATE", mFilesDirectory);
-        setEnvironmentVariable("P4A_NATIVE_LIBRARY_DIR", libraryDirectory.getAbsolutePath());
+        setEnvironmentVariable("P4A_NATIVE_LIBRARY_DIR", getApplicationInfo().nativeLibraryDir);
         setEnvironmentVariable("ANDROID_UNPACK", app_root_dir);
         setEnvironmentVariable("PYTHONHOME", app_root_dir);
         setEnvironmentVariable("PYTHONPATH", app_root_dir + ":" + app_root_dir + "/lib");
