@@ -694,12 +694,23 @@ main.py that loads it.''')
             init_classes = init_classes.split(",")
             init_classes = ":".join(init_classes)
         arch = get_dist_info_for("archs")[0]
+        libraries_dir = join("libs", arch)
+        shiboken_libraries = sorted(
+            name for name in listdir(libraries_dir)
+            if name == "libshiboken6.abi3.so" or fnmatch(name, "libshiboken6.cpython-*.so")
+        )
+        if len(shiboken_libraries) != 1:
+            raise ValueError(
+                f"Expected one Shiboken library in {libraries_dir}, found {shiboken_libraries}"
+            )
+        binding_extension = shiboken_libraries[0].removeprefix("libshiboken6")
         render(
             'libs.tmpl.xml',
             join(res_dir, 'values/libs.xml'),
             qt_libs=qt_libs,
             load_local_libs=load_local_libs,
             init_classes=init_classes,
+            binding_extension=binding_extension,
             arch=arch
         )
 
