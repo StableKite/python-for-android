@@ -40,12 +40,14 @@ static void LOGP(const char *fmt, ...) {
     va_end(args);
 }
 
+static const char *android_log_name = "python";
+
 static PyObject *androidembed_log(PyObject *self, PyObject *args) {
   char *logstr = NULL;
   if (!PyArg_ParseTuple(args, "s", &logstr)) {
     return NULL;
   }
-  LOG(getenv("PYTHON_NAME"), logstr);
+  LOG(android_log_name, logstr);
   Py_RETURN_NONE;
 }
 
@@ -58,7 +60,14 @@ static struct PyModuleDef androidembed = {PyModuleDef_HEAD_INIT, "androidembed",
                                           "", -1, AndroidEmbedMethods};
 
 PyMODINIT_FUNC initandroidembed(void) {
-  return PyModule_Create(&androidembed);
+  PyObject *module = PyModule_Create(&androidembed);
+#ifdef Py_GIL_DISABLED
+  if (module != NULL && PyUnstable_Module_SetGIL(module, Py_MOD_GIL_NOT_USED) < 0) {
+    Py_DECREF(module);
+    return NULL;
+  }
+#endif
+  return module;
 }
 #else
 PyMODINIT_FUNC initandroidembed(void) {
@@ -267,6 +276,15 @@ int main(int argc, char *argv[]) {
     fclose(env_file_fd);
   } else {
     LOGP("Warning: no p4a_env_vars.txt found / failed to open!");
+  }
+
+  /* The logging callback can run concurrently once Python is initialized. */
+  const char *configured_log_name = getenv("PYTHON_NAME");
+  if (configured_log_name != NULL) {
+    char *log_name_copy = strdup(configured_log_name);
+    if (log_name_copy != NULL) {
+      android_log_name = log_name_copy;
+    }
   }
 
   LOGP("Changing directory to '%s'", env_argument);
