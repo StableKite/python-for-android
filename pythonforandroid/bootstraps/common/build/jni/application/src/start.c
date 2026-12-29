@@ -7,6 +7,7 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <unistd.h>
 #include <dirent.h>
 #include <dlfcn.h>
@@ -143,7 +144,10 @@ char *setup_symlinks() {
     const char *files_dir_env = getenv("ANDROID_APP_PATH");
     char bin_dir[512];
 
-    snprintf(bin_dir, sizeof(bin_dir), "%s/.bin", files_dir_env);
+    if (!files_dir_env || snprintf(bin_dir, sizeof(bin_dir), "%s/.bin", files_dir_env) >= (int)sizeof(bin_dir)) {
+        LOGP("Invalid Android application path for managed executables");
+        return interpreter;
+    }
     if (mkdir(bin_dir, 0755) != 0 && errno != EEXIST) {
         LOGP("Failed to create .bin directory");
         return interpreter;
@@ -167,7 +171,8 @@ char *setup_symlinks() {
         char exe_name[128];
         get_exe_name(name, exe_name, sizeof(exe_name));
 
-        char src[512], dst[512];
+        char src[sizeof(native_lib_dir) + sizeof(entry->d_name) + 1];
+        char dst[sizeof(bin_dir) + sizeof(exe_name) + 1];
         snprintf(src, sizeof(src), "%s/%s", native_lib_dir, name);
         snprintf(dst, sizeof(dst), "%s/%s", bin_dir, exe_name);
   
@@ -177,12 +182,41 @@ char *setup_symlinks() {
         }
 
         struct stat st;
-        if (lstat(dst, &st) == 0) continue; // already exists
-        if (symlink(src, dst) == 0) {
+        if (lstat(dst, &st) != 0 && errno == ENOENT) {
+            if (symlink(src, dst) == 0) {
+                LOGP("symlink: %s -> %s", name, exe_name);
+                continue;
+            }
+        }
+        if (lstat(dst, &st) != 0 || !S_ISLNK(st.st_mode)) {
+            LOGP("Cannot install managed executable link: %s", dst);
+            continue;
+        }
+
+        char current[sizeof(src)];
+        ssize_t current_size = readlink(dst, current, sizeof(current));
+        size_t src_size = strlen(src);
+        if (current_size >= 0 && (size_t)current_size == src_size
+                && memcmp(current, src, src_size) == 0) {
+            continue;
+        }
+
+        // Android changes the native library directory on APK replacement.
+        char staging_dir[sizeof(bin_dir) + sizeof("/.link-XXXXXX")];
+        snprintf(staging_dir, sizeof(staging_dir), "%s/.link-XXXXXX", bin_dir);
+        if (mkdtemp(staging_dir) == NULL) {
+            LOGP("Cannot stage managed executable link: %s", dst);
+            continue;
+        }
+        char staged_link[sizeof(staging_dir) + sizeof("/executable")];
+        snprintf(staged_link, sizeof(staged_link), "%s/executable", staging_dir);
+        if (symlink(src, staged_link) == 0 && rename(staged_link, dst) == 0) {
             LOGP("symlink: %s -> %s", name, exe_name);
         } else {
-            LOGP("Symlink failed");
+            LOGP("Cannot refresh managed executable link: %s", dst);
+            unlink(staged_link);
         }
+        rmdir(staging_dir);
     }
 
     closedir(dir);
